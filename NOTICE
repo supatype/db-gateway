@@ -1,0 +1,16 @@
+Supatype db-gateway
+
+This project is derived from the Apache-2.0 licensed Go SQL gateway in
+xataio/xata, services/gateway, at commit 2fb9de3c60b59fc02577b091bb7889b2be292a24.
+The original license is retained in LICENSE.
+
+Copyright Xata and contributors, for the original gateway code.
+Copyright Supatype, for changes made for Supatype Cloud.
+
+Changes from the original include:
+- stateless routing by Supatype username suffix to CloudNativePG Postgres and
+  PgBouncer services
+- plaintext CancelRequest handling and shared cancel-key routing
+- TLS/proxy protocol handling adjustments and HTTP/WebSocket server removal
+- Supatype Prometheus metrics and configuration
+- reserved role and startup parameter restrictions
