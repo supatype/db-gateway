@@ -164,7 +164,11 @@ func (p *Proxy) CancelSession(ctx context.Context, req *pgproto3.CancelRequest, 
 		return fmt.Errorf("dial backend for cancel: %w", err)
 	}
 	defer outConn.Close()
-	return sendMessage(outConn, req)
+	if err := sendMessage(outConn, req); err != nil {
+		return err
+	}
+	log.Ctx(ctx).Debug().Str("backend", target.Address).Uint32("pid", key.PID).Msg("forwarded cancel request")
+	return nil
 }
 
 // IsCancelNotFound reports whether err is an unknown cancel key.

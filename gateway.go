@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/supatype/db-gateway/initiator"
@@ -23,8 +24,8 @@ import (
 // Run starts both Postgres listeners and the health/metrics HTTP listener
 // until ctx is cancelled, then drains active sessions.
 func Run(ctx context.Context, cfg Config) error {
-	certificate, err := loadCertificate(cfg.SSLKeyPath, cfg.SSLCertPath)
-	if err != nil {
+	certs := &fileCertificateSource{certPath: cfg.SSLCertPath, keyPath: cfg.SSLKeyPath}
+	if _, err := certs.GetCertificate(); err != nil {
 		return err
 	}
 	tracer := otel.Tracer("db-gateway")
@@ -65,7 +66,7 @@ func Run(ctx context.Context, cfg Config) error {
 		CancelTTL:   cfg.CancelTTL,
 		Metrics:     gwMetrics,
 	})
-	sessionInitiator, err := initiator.New(tracer, proxy, certificate)
+	sessionInitiator, err := initiator.NewWithSource(tracer, proxy, certs)
 	if err != nil {
 		return err
 	}
@@ -141,19 +142,51 @@ func runHealth(ctx context.Context, group *errgroup.Group, address string, m *me
 	return nil
 }
 
-func loadCertificate(keyPath, certPath string) (*tls.Certificate, error) {
-	if certPath == "" || keyPath == "" {
+// fileCertificateSource caches the key pair loaded from the mounted Secret
+// volume and reloads it when cert-manager rotates the files. A failed reload
+// keeps the previous certificate in use so a partial write during rotation
+// does not break new handshakes.
+type fileCertificateSource struct {
+	certPath string
+	keyPath  string
+
+	mu       sync.Mutex
+	cert     *tls.Certificate
+	modStamp string
+}
+
+func (s *fileCertificateSource) GetCertificate() (*tls.Certificate, error) {
+	if s.certPath == "" || s.keyPath == "" {
 		return nil, fmt.Errorf("TLS certificate and key paths are required")
 	}
-	if _, err := os.Stat(certPath); err != nil {
+	certInfo, err := os.Stat(s.certPath)
+	if err != nil {
 		return nil, fmt.Errorf("read TLS certificate: %w", err)
 	}
-	if _, err := os.Stat(keyPath); err != nil {
+	keyInfo, err := os.Stat(s.keyPath)
+	if err != nil {
 		return nil, fmt.Errorf("read TLS private key: %w", err)
 	}
-	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
+	stamp := fmt.Sprintf("%d:%d:%d:%d", certInfo.ModTime().UnixNano(), certInfo.Size(), keyInfo.ModTime().UnixNano(), keyInfo.Size())
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cert != nil && s.modStamp == stamp {
+		return s.cert, nil
+	}
+	cert, err := tls.LoadX509KeyPair(s.certPath, s.keyPath)
 	if err != nil {
+		if s.cert != nil {
+			// Keep serving the previous valid certificate while cert-manager
+			// is still writing the new Secret files.
+			return s.cert, nil
+		}
 		return nil, fmt.Errorf("load TLS certificate: %w", err)
 	}
-	return &cert, nil
+	if s.cert != nil {
+		log.Info().Msg("reloaded TLS certificate")
+	}
+	s.cert = &cert
+	s.modStamp = stamp
+	return s.cert, nil
 }

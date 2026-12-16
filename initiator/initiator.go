@@ -27,24 +27,45 @@ type SessionHandler interface {
 	CancelSession(ctx context.Context, req *pgproto3.CancelRequest, inboundConn net.Conn) error
 }
 
+// CertificateSource supplies the server certificate for each TLS handshake, so
+// a rotated Kubernetes TLS secret can be picked up without a restart.
+type CertificateSource interface {
+	GetCertificate() (*tls.Certificate, error)
+}
+
+type staticCertificate struct {
+	cert *tls.Certificate
+}
+
+func (s staticCertificate) GetCertificate() (*tls.Certificate, error) { return s.cert, nil }
+
 // TLSInitiator speaks the PostgreSQL startup handshake, terminating TLS and
 // handing backend sessions to the proxy. It accepts classic SSLRequest and
 // direct TLS, plaintext CancelRequest (psql sends these without TLS), and
 // rejects unencrypted startup messages.
 type TLSInitiator struct {
-	certificate *tls.Certificate
-	handler     SessionHandler
-	tracer      trace.Tracer
+	certSource CertificateSource
+	handler    SessionHandler
+	tracer     trace.Tracer
 }
 
 func New(tracer trace.Tracer, handler SessionHandler, certificate *tls.Certificate) (*TLSInitiator, error) {
 	if certificate == nil {
 		return nil, errors.New("TLS certificate is required")
 	}
+	return NewWithSource(tracer, handler, staticCertificate{cert: certificate})
+}
+
+// NewWithSource is New with a certificate source that may reload the
+// certificate from disk on renewal.
+func NewWithSource(tracer trace.Tracer, handler SessionHandler, source CertificateSource) (*TLSInitiator, error) {
+	if source == nil {
+		return nil, errors.New("TLS certificate source is required")
+	}
 	return &TLSInitiator{
-		certificate: certificate,
-		handler:     handler,
-		tracer:      tracer,
+		certSource: source,
+		handler:    handler,
+		tracer:     tracer,
 	}, nil
 }
 
@@ -187,8 +208,15 @@ func (si *TLSInitiator) receiveStartupMessage(inbound *pgproto3.Backend) (pgprot
 }
 
 func (si *TLSInitiator) handshake(ctx context.Context, conn net.Conn) (*tls.Conn, error) {
+	certificate, err := si.certSource.GetCertificate()
+	if err != nil {
+		return nil, fmt.Errorf("load TLS certificate: %w", err)
+	}
 	config := tls.Config{
-		Certificates: []tls.Certificate{*si.certificate},
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+			return si.certSource.GetCertificate()
+		},
+		Certificates: []tls.Certificate{*certificate},
 		MinVersion:   tls.VersionTLS12,
 	}
 	tlsConn := tls.Server(conn, &config)
