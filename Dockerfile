@@ -7,5 +7,5 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/db-gate
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/db-gateway /usr/local/bin/db-gateway
-EXPOSE 5432 6432 8089
+EXPOSE 5432 6432 9092 8089
 ENTRYPOINT ["/usr/local/bin/db-gateway"]

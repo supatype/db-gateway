@@ -24,6 +24,7 @@ func main() {
 	log.Info().
 		Str("session_listen", cfg.SessionListenAddress).
 		Str("transaction_listen", cfg.TransactionListenAddress).
+		Str("kafka_listen", cfg.KafkaListenAddress).
 		Str("health_listen", cfg.HealthListenAddress).
 		Bool("require_proxy_header", cfg.RequireProxyHeader).
 		Dur("draining_time", cfg.DrainingTime).

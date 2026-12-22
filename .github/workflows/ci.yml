@@ -37,3 +37,25 @@ jobs:
           cache: true
       - name: Check formatting
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+
+  kafka-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Start pg_topics
+        run: scripts/kafka-e2e.sh up
+      - name: Kafka client through the gateway
+        env:
+          DB_GATEWAY_KAFKA_IT_BACKEND: 127.0.0.1:29093
+          DB_GATEWAY_KAFKA_IT_PASSWORD: kafka-e2e-pw
+        run: go test -race -run TestKafkaGatewayEndToEnd -count=1 -v .
+      - name: Listener log on failure
+        if: failure()
+        run: docker logs --tail 200 dbgw-kafka-e2e
+      - name: Stop pg_topics
+        if: always()
+        run: scripts/kafka-e2e.sh down

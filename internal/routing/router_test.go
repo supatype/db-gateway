@@ -134,3 +134,27 @@ func TestIsReservedRole(t *testing.T) {
 		}
 	}
 }
+
+func TestSupatypeRouterKafka(t *testing.T) {
+	router := NewSupatypeRouter()
+	ctx := context.Background()
+	got, err := router.Resolve(ctx, EndpointKafka, "abc123_stg_role.abc123-staging", "")
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	want := Route{
+		TenantID:  "abc123-staging",
+		Namespace: "project-abc123-staging",
+		Database:  "abc123_stg",
+		Role:      "abc123_stg_role",
+		Address:   "postgres.project-abc123-staging.svc.cluster.local:9092",
+	}
+	if got != want {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	for _, user := range []string{"supatype_admin.abc123", "abc123_role", "def456_role.abc123", "abc123_role.ABC123"} {
+		if _, err := router.Resolve(ctx, EndpointKafka, user, ""); err == nil {
+			t.Fatalf("%s was routed", user)
+		}
+	}
+}

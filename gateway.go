@@ -13,6 +13,7 @@ import (
 
 	"github.com/supatype/db-gateway/initiator"
 	"github.com/supatype/db-gateway/internal/routing"
+	"github.com/supatype/db-gateway/kafka"
 	"github.com/supatype/db-gateway/metrics"
 	"github.com/supatype/db-gateway/session"
 
@@ -52,6 +53,7 @@ func Run(ctx context.Context, cfg Config) error {
 	router := routing.NewSupatypeRouter()
 	router.NamespacePrefix = cfg.TenantNamespacePrefix
 	router.DomainSuffix = cfg.BackendDomainSuffix
+	router.KafkaPort = int(cfg.KafkaBackendPort)
 
 	gwMetrics := metrics.New()
 	dialer := func(dialCtx context.Context, network, address string) (net.Conn, error) {
@@ -66,14 +68,34 @@ func Run(ctx context.Context, cfg Config) error {
 		CancelTTL:   cfg.CancelTTL,
 		Metrics:     gwMetrics,
 	})
-	sessionInitiator, err := initiator.NewWithSource(tracer, proxy, certs)
+	postgresInitiator, err := initiator.NewWithSource(tracer, proxy, certs)
 	if err != nil {
 		return err
 	}
 
-	sqlServer := NewServer(sessionInitiator, ServerConfig{
+	var serverInitiator sessionInitiator = postgresInitiator
+	if cfg.KafkaListenAddress != "" {
+		kafkaCerts, err := kafkaCertificates(cfg, certs)
+		if err != nil {
+			return err
+		}
+		kafkaInitiator, err := kafka.NewInitiator(kafka.Config{
+			Router:        router,
+			Dial:          kafka.DialFunc(withTimeoutDial(dialer, cfg.BackendDialTimeout)),
+			Certs:         kafkaCerts,
+			MaxFrameBytes: int(cfg.KafkaMaxFrameBytes),
+			Metrics:       gwMetrics,
+		})
+		if err != nil {
+			return err
+		}
+		serverInitiator = endpointInitiator{postgres: postgresInitiator, kafka: kafkaInitiator}
+	}
+
+	sqlServer := NewServer(serverInitiator, ServerConfig{
 		SessionListen:        cfg.SessionListenAddress,
 		TransactionListen:    cfg.TransactionListenAddress,
+		KafkaListen:          cfg.KafkaListenAddress,
 		RequireProxyHeader:   cfg.RequireProxyHeader,
 		DrainingTime:         cfg.DrainingTime,
 		ShutdownSignal:       ctx,
@@ -95,6 +117,33 @@ func Run(ctx context.Context, cfg Config) error {
 		return nil
 	}
 	return err
+}
+
+// kafkaCertificates is the Kafka host's own certificate when one is
+// configured, so it renews apart from the Postgres host's, else the shared one.
+func kafkaCertificates(cfg Config, shared *fileCertificateSource) (*fileCertificateSource, error) {
+	if cfg.KafkaSSLCertPath == "" {
+		return shared, nil
+	}
+	own := &fileCertificateSource{certPath: cfg.KafkaSSLCertPath, keyPath: cfg.KafkaSSLKeyPath}
+	if _, err := own.GetCertificate(); err != nil {
+		return nil, fmt.Errorf("kafka TLS certificate: %w", err)
+	}
+	return own, nil
+}
+
+// endpointInitiator sends Kafka connections to the Kafka initiator and the
+// rest to the Postgres one.
+type endpointInitiator struct {
+	postgres sessionInitiator
+	kafka    sessionInitiator
+}
+
+func (e endpointInitiator) InitSession(ctx context.Context, sessionID string, endpoint routing.Endpoint, conn net.Conn) (session.Session, error) {
+	if endpoint == routing.EndpointKafka {
+		return e.kafka.InitSession(ctx, sessionID, endpoint, conn)
+	}
+	return e.postgres.InitSession(ctx, sessionID, endpoint, conn)
 }
 
 func withTimeoutDial(dial session.DialFunc, timeout time.Duration) session.DialFunc {
