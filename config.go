@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/supatype/db-gateway/kafka"
 )
 
 // Config is the gateway's process configuration. All fields come from env
@@ -13,6 +15,11 @@ import (
 type Config struct {
 	SessionListenAddress     string
 	TransactionListenAddress string
+	KafkaListenAddress       string
+	KafkaSSLCertPath         string
+	KafkaSSLKeyPath          string
+	KafkaBackendPort         int64
+	KafkaMaxFrameBytes       int64
 	HealthListenAddress      string
 	SSLCertPath              string
 	SSLKeyPath               string
@@ -32,6 +39,9 @@ func LoadConfigFromEnv() (Config, error) {
 	cfg := Config{
 		SessionListenAddress:     envString("SUPATYPE_GATEWAY_SESSION_LISTEN_ADDRESS", ":5432"),
 		TransactionListenAddress: envString("SUPATYPE_GATEWAY_TRANSACTION_LISTEN_ADDRESS", ":6432"),
+		KafkaListenAddress:       envString("SUPATYPE_GATEWAY_KAFKA_LISTEN_ADDRESS", ""),
+		KafkaSSLCertPath:         envString("SUPATYPE_GATEWAY_KAFKA_TLS_CERT_PATH", ""),
+		KafkaSSLKeyPath:          envString("SUPATYPE_GATEWAY_KAFKA_TLS_KEY_PATH", ""),
 		HealthListenAddress:      envString("SUPATYPE_GATEWAY_HEALTH_LISTEN_ADDRESS", ":8089"),
 		SSLCertPath:              envString("SUPATYPE_GATEWAY_TLS_CERT_PATH", ""),
 		SSLKeyPath:               envString("SUPATYPE_GATEWAY_TLS_KEY_PATH", ""),
@@ -58,6 +68,12 @@ func LoadConfigFromEnv() (Config, error) {
 	if cfg.MaxConnections, err = envInt64("SUPATYPE_GATEWAY_MAX_CONNECTIONS", 10000); err != nil {
 		return Config{}, err
 	}
+	if cfg.KafkaBackendPort, err = envInt64("SUPATYPE_GATEWAY_KAFKA_BACKEND_PORT", 9092); err != nil {
+		return Config{}, err
+	}
+	if cfg.KafkaMaxFrameBytes, err = envInt64("SUPATYPE_GATEWAY_KAFKA_MAX_FRAME_BYTES", kafka.DefaultMaxFrameBytes); err != nil {
+		return Config{}, err
+	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
@@ -73,6 +89,18 @@ func (c Config) Validate() error {
 	}
 	if c.SessionListenAddress != "" && c.SessionListenAddress == c.TransactionListenAddress {
 		return fmt.Errorf("session and transaction listeners must be different addresses")
+	}
+	if c.KafkaListenAddress != "" && (c.KafkaListenAddress == c.SessionListenAddress || c.KafkaListenAddress == c.TransactionListenAddress) {
+		return fmt.Errorf("the Kafka listener must not share an address with a Postgres listener")
+	}
+	if (c.KafkaSSLCertPath == "") != (c.KafkaSSLKeyPath == "") {
+		return fmt.Errorf("set both SUPATYPE_GATEWAY_KAFKA_TLS_CERT_PATH and SUPATYPE_GATEWAY_KAFKA_TLS_KEY_PATH, or neither")
+	}
+	if c.KafkaBackendPort < 1 || c.KafkaBackendPort > 65535 {
+		return fmt.Errorf("the Kafka backend port must be 1 to 65535")
+	}
+	if c.KafkaMaxFrameBytes < 64*1024 || c.KafkaMaxFrameBytes > 1<<30 {
+		return fmt.Errorf("the Kafka max frame bytes must be 64 KiB to 1 GiB")
 	}
 	if c.DrainingTime < 0 {
 		return fmt.Errorf("draining time must not be negative")

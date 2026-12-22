@@ -52,6 +52,7 @@ const sessionIDKey = "session_id"
 type ServerConfig struct {
 	SessionListen        string
 	TransactionListen    string
+	KafkaListen          string
 	RequireProxyHeader   bool
 	DrainingTime         time.Duration
 	ShutdownSignal       context.Context
@@ -79,6 +80,13 @@ func NewServer(si sessionInitiator, cfg ServerConfig, m *metrics.GatewayMetrics)
 		listeners = append(listeners, listenerConfig{
 			address:  cfg.TransactionListen,
 			endpoint: routing.EndpointTransaction,
+			policy:   policy,
+		})
+	}
+	if cfg.KafkaListen != "" {
+		listeners = append(listeners, listenerConfig{
+			address:  cfg.KafkaListen,
+			endpoint: routing.EndpointKafka,
 			policy:   policy,
 		})
 	}

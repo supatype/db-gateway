@@ -18,6 +18,9 @@ const (
 	EndpointSession Endpoint = "session"
 	// EndpointTransaction is the CNPG PgBouncer transaction listener (port 6432).
 	EndpointTransaction Endpoint = "transaction"
+	// EndpointKafka is the project's pg_topics Kafka listener (port 9092). Its
+	// login carries no database: one listener serves one project database.
+	EndpointKafka Endpoint = "kafka"
 )
 
 // Route is a validated tenant destination.
@@ -140,6 +143,8 @@ type SupatypeRouter struct {
 	SessionPort     int
 	TransactionHost string
 	TransactionPort int
+	KafkaHost       string
+	KafkaPort       int
 	DomainSuffix    string
 }
 
@@ -151,12 +156,37 @@ func NewSupatypeRouter() *SupatypeRouter {
 		SessionPort:     5432,
 		TransactionHost: "pgbouncer",
 		TransactionPort: 6432,
+		KafkaHost:       "postgres",
+		KafkaPort:       9092,
 		DomainSuffix:    "svc.cluster.local",
 	}
 }
 
 // Resolve validates the login and database and returns the environment backend.
+// The Kafka endpoint ignores database: the project listener serves only its own.
 func (r *SupatypeRouter) Resolve(_ context.Context, endpoint Endpoint, user, database string) (Route, error) {
+	route, err := r.tenantRoute(user)
+	if err != nil {
+		return Route{}, err
+	}
+	switch endpoint {
+	case EndpointKafka:
+		route.Address = r.address(r.KafkaHost, route.Namespace, r.KafkaPort)
+		return route, nil
+	case EndpointTransaction:
+		route.Address = r.address(r.TransactionHost, route.Namespace, r.TransactionPort)
+	default:
+		route.Address = r.address(r.SessionHost, route.Namespace, r.SessionPort)
+	}
+	if database != route.Database {
+		return Route{}, clientError("28000", "database does not match this tenant")
+	}
+	return route, nil
+}
+
+// tenantRoute validates <rolePrefix>_role.<tenantId> and fills every Route
+// field except the address, which depends on the listener.
+func (r *SupatypeRouter) tenantRoute(user string) (Route, error) {
 	role, tenantID, err := SplitLogin(user)
 	if err != nil {
 		return Route{}, err
@@ -172,21 +202,14 @@ func (r *SupatypeRouter) Resolve(_ context.Context, endpoint Endpoint, user, dat
 	if IsReservedRole(role) {
 		return Route{}, clientError("28000", "role is not permitted through the gateway")
 	}
-	if database != prefix {
-		return Route{}, clientError("28000", "database does not match this tenant")
-	}
-
-	namespace := r.NamespacePrefix + tenantID
-	host, port := r.SessionHost, r.SessionPort
-	if endpoint == EndpointTransaction {
-		host, port = r.TransactionHost, r.TransactionPort
-	}
-	address := fmt.Sprintf("%s.%s.%s:%d", host, namespace, r.DomainSuffix, port)
 	return Route{
 		TenantID:  tenantID,
-		Namespace: namespace,
+		Namespace: r.NamespacePrefix + tenantID,
 		Database:  prefix,
 		Role:      expectedRole,
-		Address:   address,
 	}, nil
+}
+
+func (r *SupatypeRouter) address(host, namespace string, port int) string {
+	return fmt.Sprintf("%s.%s.%s:%d", host, namespace, r.DomainSuffix, port)
 }
