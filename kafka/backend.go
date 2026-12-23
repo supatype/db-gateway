@@ -73,6 +73,9 @@ func checkBackendVersions(backend net.Conn) error {
 
 func coversGatewayVersions(backend []kmsg.ApiVersionsResponseApiKey) error {
 	for _, want := range apiVersions {
+		if want.ApiKey == keySaslHandshake {
+			want = backendHandshakeRange
+		}
 		covered := false
 		for _, got := range backend {
 			if got.ApiKey == want.ApiKey && got.MinVersion <= want.MinVersion && got.MaxVersion >= want.MaxVersion {
@@ -87,12 +90,17 @@ func coversGatewayVersions(backend []kmsg.ApiVersionsResponseApiKey) error {
 	return nil
 }
 
+// backendHandshakeRange is the SaslHandshake the gateway itself sends the
+// project. The gateway ends the client's handshake on its own, so the client
+// may use any version in apiVersions while the project only needs this one.
+var backendHandshakeRange = kmsg.ApiVersionsResponseApiKey{ApiKey: keySaslHandshake, MinVersion: 1, MaxVersion: 1}
+
 func backendHandshake(backend net.Conn) error {
 	req := kmsg.NewPtrSASLHandshakeRequest()
-	req.SetVersion(1)
+	req.SetVersion(backendHandshakeRange.MaxVersion)
 	req.Mechanism = mechanismPlain
 	resp := kmsg.NewPtrSASLHandshakeResponse()
-	resp.SetVersion(1)
+	resp.SetVersion(backendHandshakeRange.MaxVersion)
 	if err := roundTrip(backend, req, backendSaslHandshakeID, resp); err != nil {
 		return err
 	}

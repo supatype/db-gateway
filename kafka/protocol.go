@@ -40,13 +40,17 @@ const (
 	requestHeaderFixedBytes = 8
 )
 
-// apiVersions is what pg_topics 0.1.2 offers (core/src/versions.rs). The
+// apiVersions is what pg_topics 0.1.2 offers (core/src/versions.rs), with
+// SaslHandshake from v0 as pg_topics 0.1.4 offers it: librdkafka before
+// 2.11.1 will not log in to a broker whose range starts above v0. The
 // gateway answers ApiVersions before it knows the project, so it cannot ask
 // the project's listener; it checks after login that the listener offers at
-// least this much, and refuses the connection if it does not.
+// least this much, and refuses the connection if it does not. SaslHandshake
+// is the exception: the gateway ends the client's handshake itself, so the
+// listener needs only backendHandshakeRange (backend.go).
 var apiVersions = []kmsg.ApiVersionsResponseApiKey{
 	{ApiKey: 18, MinVersion: 0, MaxVersion: 3}, // ApiVersions
-	{ApiKey: 17, MinVersion: 1, MaxVersion: 1}, // SaslHandshake
+	{ApiKey: 17, MinVersion: 0, MaxVersion: 1}, // SaslHandshake
 	{ApiKey: 36, MinVersion: 0, MaxVersion: 2}, // SaslAuthenticate
 	{ApiKey: 3, MinVersion: 0, MaxVersion: 12}, // Metadata
 	{ApiKey: 0, MinVersion: 3, MaxVersion: 9},  // Produce
